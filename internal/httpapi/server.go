@@ -113,17 +113,20 @@ func (s *Server) Router() http.Handler {
 		}
 		clean := strings.TrimPrefix(path.Clean(req.URL.Path), "/")
 		if clean == "" || clean == "." || clean == "index.html" {
+			w.Header().Set("Cache-Control", "no-cache")
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(indexHTML)
 			return
 		}
 		if _, err := fs.Stat(web.Assets, clean); err != nil {
+			w.Header().Set("Cache-Control", "no-cache")
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(indexHTML)
 			return
 		}
+		w.Header().Set("Cache-Control", "no-cache")
 		fileServer.ServeHTTP(w, req)
 	})
 
