@@ -93,6 +93,9 @@ func (s *Server) Router() http.Handler {
 
 			// Swipe sessions & matches
 			r.Post("/groups/{id}/sessions", s.handleCreateSession)
+			r.Post("/sessions/{id}/join", s.handleJoinSession)
+			r.Post("/sessions/{id}/close", s.handleCloseSession)
+			r.Get("/sessions/{id}", s.handleGetSession)
 			r.Get("/sessions/{id}/deck", s.handleGetDeck)
 			r.Post("/sessions/{id}/swipe", s.handleSwipe)
 			r.Get("/sessions/{id}/matches", s.handleGetMatches)

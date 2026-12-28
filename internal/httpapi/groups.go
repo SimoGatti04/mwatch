@@ -196,18 +196,23 @@ func (s *Server) handleGetGroup(w http.ResponseWriter, r *http.Request) {
 
 	var activeSessionID sql.NullInt64
 	_ = s.store.DB.QueryRowContext(r.Context(), `
-		SELECT id FROM swipe_sessions WHERE group_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1
+		SELECT id FROM swipe_sessions WHERE group_id = ? AND status IN ('waiting', 'active') ORDER BY id DESC LIMIT 1
 	`, groupID).Scan(&activeSessionID)
 	var sid *int64
+	var activeSess any
 	if activeSessionID.Valid {
 		v := activeSessionID.Int64
 		sid = &v
+		if sd, err := s.loadSessionDTO(r.Context(), v); err == nil {
+			activeSess = sd
+		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"group":             g,
 		"members":           members,
 		"active_session_id": sid,
+		"active_session":    activeSess,
 	})
 }
 

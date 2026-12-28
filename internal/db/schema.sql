@@ -55,10 +55,18 @@ CREATE TABLE IF NOT EXISTS swipe_sessions (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     group_id    INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
     mode        TEXT NOT NULL CHECK (mode IN ('instant', 'programmed')),
-    status      TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'closed')),
+    status      TEXT NOT NULL DEFAULT 'waiting',
+    seed        INTEGER NOT NULL DEFAULT 0,
     created_by  INTEGER NOT NULL REFERENCES users(id),
     created_at  TEXT NOT NULL,
     closed_at   TEXT
+);
+
+CREATE TABLE IF NOT EXISTS session_participants (
+    session_id  INTEGER NOT NULL REFERENCES swipe_sessions(id) ON DELETE CASCADE,
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    joined_at   TEXT NOT NULL,
+    PRIMARY KEY (session_id, user_id)
 );
 
 CREATE TABLE IF NOT EXISTS swipes (

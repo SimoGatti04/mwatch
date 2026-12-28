@@ -1,14 +1,30 @@
 package httpapi
 
 import (
+	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	mrand "math/rand"
 	"net/http"
+	"sort"
 	"time"
 
 	"mwatch/internal/sse"
 )
+
+type sessionDTO struct {
+	ID             int64   `json:"id"`
+	GroupID        int64   `json:"group_id"`
+	Mode           string  `json:"mode"`
+	Status         string  `json:"status"`
+	CreatedBy      int64   `json:"created_by"`
+	CreatedAt      string  `json:"created_at"`
+	ParticipantIDs []int64 `json:"participant_ids"`
+	MemberCount    int     `json:"member_count"`
+}
 
 type deckCardDTO struct {
 	TmdbID         int      `json:"tmdb_id"`
@@ -39,6 +55,55 @@ type matchDTO struct {
 	MatchedAt   string `json:"matched_at"`
 }
 
+func randomSeed() int64 {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return int64(binary.LittleEndian.Uint64(b[:]) & 0x7fffffffffffffff)
+}
+
+func (s *Server) loadSessionDTO(ctx context.Context, sessionID int64) (sessionDTO, error) {
+	var sd sessionDTO
+	err := s.store.DB.QueryRowContext(ctx, `
+		SELECT id, group_id, mode, status, created_by, created_at
+		FROM swipe_sessions WHERE id = ?
+	`, sessionID).Scan(&sd.ID, &sd.GroupID, &sd.Mode, &sd.Status, &sd.CreatedBy, &sd.CreatedAt)
+	if err != nil {
+		return sd, err
+	}
+	_ = s.store.DB.QueryRowContext(ctx, `SELECT count(*) FROM group_members WHERE group_id = ?`, sd.GroupID).Scan(&sd.MemberCount)
+
+	rows, err := s.store.DB.QueryContext(ctx, `
+		SELECT user_id FROM session_participants WHERE session_id = ? ORDER BY user_id
+	`, sessionID)
+	sd.ParticipantIDs = []int64{}
+	if err == nil {
+		for rows.Next() {
+			var uid int64
+			if rows.Scan(&uid) == nil {
+				sd.ParticipantIDs = append(sd.ParticipantIDs, uid)
+			}
+		}
+		rows.Close()
+	}
+	return sd, nil
+}
+
+func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
+	sessionID, ok := parseIDParam(w, r, "id")
+	if !ok {
+		return
+	}
+	if _, _, _, _, ok := s.loadSessionForMember(w, r, sessionID, currentUserID(r)); !ok {
+		return
+	}
+	sd, err := s.loadSessionDTO(r.Context(), sessionID)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"session": sd})
+}
+
 func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	groupID, ok := parseIDParam(w, r, "id")
 	if !ok {
@@ -63,25 +128,97 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
+	seed := randomSeed()
+
+	// Close any previous waiting/active session in this group.
+	_, _ = s.store.DB.ExecContext(r.Context(), `
+		UPDATE swipe_sessions SET status = 'closed', closed_at = ?
+		WHERE group_id = ? AND status IN ('waiting', 'active')
+	`, now, groupID)
+
+	var memberCount int
+	_ = s.store.DB.QueryRowContext(r.Context(), `SELECT count(*) FROM group_members WHERE group_id = ?`, groupID).Scan(&memberCount)
+	initialStatus := "waiting"
+	if memberCount <= 1 {
+		initialStatus = "active"
+	}
+
 	res, err := s.store.DB.ExecContext(r.Context(), `
-		INSERT INTO swipe_sessions (group_id, mode, status, created_by, created_at)
-		VALUES (?, ?, 'active', ?, ?)
-	`, groupID, body.Mode, userID, now)
+		INSERT INTO swipe_sessions (group_id, mode, status, seed, created_by, created_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, groupID, body.Mode, initialStatus, seed, userID, now)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to create session"})
 		return
 	}
 	sid, _ := res.LastInsertId()
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"session": map[string]any{
-			"id":         sid,
-			"group_id":   groupID,
-			"mode":       body.Mode,
-			"status":     "active",
-			"created_by": userID,
-			"created_at": now,
-		},
-	})
+	_, _ = s.store.DB.ExecContext(r.Context(), `
+		INSERT OR IGNORE INTO session_participants (session_id, user_id, joined_at)
+		VALUES (?, ?, ?)
+	`, sid, userID, now)
+
+	sd, _ := s.loadSessionDTO(r.Context(), sid)
+	writeJSON(w, http.StatusCreated, map[string]any{"session": sd})
+}
+
+func (s *Server) handleJoinSession(w http.ResponseWriter, r *http.Request) {
+	sessionID, ok := parseIDParam(w, r, "id")
+	if !ok {
+		return
+	}
+	userID := currentUserID(r)
+	groupID, _, status, _, ok := s.loadSessionForMember(w, r, sessionID, userID)
+	if !ok {
+		return
+	}
+	if status == "closed" {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "session is closed"})
+		return
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, err := s.store.DB.ExecContext(r.Context(), `
+		INSERT OR IGNORE INTO session_participants (session_id, user_id, joined_at)
+		VALUES (?, ?, ?)
+	`, sessionID, userID, now)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to join session"})
+		return
+	}
+
+	var memberCount, participantCount int
+	_ = s.store.DB.QueryRowContext(r.Context(), `SELECT count(*) FROM group_members WHERE group_id = ?`, groupID).Scan(&memberCount)
+	_ = s.store.DB.QueryRowContext(r.Context(), `SELECT count(*) FROM session_participants WHERE session_id = ?`, sessionID).Scan(&participantCount)
+
+	startedNow := false
+	if status == "waiting" && memberCount > 0 && participantCount >= memberCount {
+		_, _ = s.store.DB.ExecContext(r.Context(), `UPDATE swipe_sessions SET status = 'active' WHERE id = ?`, sessionID)
+		startedNow = true
+	}
+
+	sd, _ := s.loadSessionDTO(r.Context(), sessionID)
+	if startedNow {
+		s.hub.Publish(sessionID, "session_started", sd)
+	} else {
+		s.hub.Publish(sessionID, "participant_joined", sd)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"session": sd})
+}
+
+func (s *Server) handleCloseSession(w http.ResponseWriter, r *http.Request) {
+	sessionID, ok := parseIDParam(w, r, "id")
+	if !ok {
+		return
+	}
+	if _, _, _, _, ok := s.loadSessionForMember(w, r, sessionID, currentUserID(r)); !ok {
+		return
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, _ = s.store.DB.ExecContext(r.Context(), `
+		UPDATE swipe_sessions SET status = 'closed', closed_at = ? WHERE id = ?
+	`, now, sessionID)
+	s.hub.Publish(sessionID, "session_closed", map[string]any{"session_id": sessionID})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "closed"})
 }
 
 func (s *Server) handleGetDeck(w http.ResponseWriter, r *http.Request) {
@@ -90,8 +227,20 @@ func (s *Server) handleGetDeck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	userID := currentUserID(r)
-	groupID, mode, ok := s.loadSessionForMember(w, r, sessionID, userID)
+	groupID, mode, status, seed, ok := s.loadSessionForMember(w, r, sessionID, userID)
 	if !ok {
+		return
+	}
+	if status == "waiting" {
+		sd, _ := s.loadSessionDTO(r.Context(), sessionID)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"mode":    mode,
+			"status":  status,
+			"session": sd,
+			"total":   0,
+			"voted":   0,
+			"cards":   []deckCardDTO{},
+		})
 		return
 	}
 
@@ -110,13 +259,14 @@ func (s *Server) handleGetDeck(w http.ResponseWriter, r *http.Request) {
 	}
 
 	originByID := map[int]string{}
-	// 1. Always load catalog movies (priority #1: catalog wins over download).
+	cardsByID := map[int]deckCardDTO{}
+
+	// 1. Catalog movies (priority #1: catalog always wins over download).
 	catalogRows, err := s.store.DB.QueryContext(r.Context(), `
 		SELECT tmdb_id, title, COALESCE(year, 0), COALESCE(overview, ''), COALESCE(poster_path, ''),
 		       COALESCE(runtime_minutes, 0), COALESCE(genres_json, '[]'), COALESCE(jellyfin_item_id, '')
 		FROM media_cache WHERE media_type = 'movie' AND in_catalog = 1
 	`)
-	cardsByID := map[int]deckCardDTO{}
 	if err == nil {
 		for catalogRows.Next() {
 			var c deckCardDTO
@@ -173,7 +323,7 @@ func (s *Server) handleGetDeck(w http.ResponseWriter, r *http.Request) {
 			swRows.Close()
 		}
 
-		// 3. Personal Seerr watchlists of all members (only if not already catalog/shared).
+		// 3. Personal Seerr watchlists of all members.
 		if s.seerr != nil {
 			mrows, err := s.store.DB.QueryContext(r.Context(), `
 				SELECT u.seerr_user_id FROM group_members gm
@@ -211,13 +361,33 @@ func (s *Server) handleGetDeck(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	deck := make([]deckCardDTO, 0, len(cardsByID))
-	for id, c := range cardsByID {
-		if !voted[id] {
-			deck = append(deck, c)
-		}
+	// Sort deterministically by TmdbID first, then shuffle deterministically with session seed
+	// so every member in the same session receives the EXACT same shuffled order.
+	all := make([]deckCardDTO, 0, len(cardsByID))
+	for _, c := range cardsByID {
+		all = append(all, c)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"mode": mode, "cards": deck})
+	sort.Slice(all, func(i, j int) bool { return all[i].TmdbID < all[j].TmdbID })
+	rng := mrand.New(mrand.NewSource(seed))
+	rng.Shuffle(len(all), func(i, j int) { all[i], all[j] = all[j], all[i] })
+
+	deck := make([]deckCardDTO, 0, len(all))
+	votedCount := 0
+	for _, c := range all {
+		if voted[c.TmdbID] {
+			votedCount++
+			continue
+		}
+		deck = append(deck, c)
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"mode":   mode,
+		"status": status,
+		"total":  len(all),
+		"voted":  votedCount,
+		"cards":  deck,
+	})
 }
 
 func (s *Server) handleSwipe(w http.ResponseWriter, r *http.Request) {
@@ -226,8 +396,12 @@ func (s *Server) handleSwipe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	userID := currentUserID(r)
-	groupID, _, ok := s.loadSessionForMember(w, r, sessionID, userID)
+	groupID, _, status, _, ok := s.loadSessionForMember(w, r, sessionID, userID)
 	if !ok {
+		return
+	}
+	if status != "active" {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "session is not active yet"})
 		return
 	}
 
@@ -275,7 +449,6 @@ func (s *Server) handleSwipe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Determine canonical origin: catalog always wins.
 	origin := s.resolveOrigin(r, groupID, body.TmdbID, body.Origin)
 	action := "pending"
 	if origin == "catalog" {
@@ -303,7 +476,7 @@ func (s *Server) handleGetMatches(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, _, ok := s.loadSessionForMember(w, r, sessionID, currentUserID(r)); !ok {
+	if _, _, _, _, ok := s.loadSessionForMember(w, r, sessionID, currentUserID(r)); !ok {
 		return
 	}
 
@@ -396,7 +569,7 @@ func (s *Server) handleSessionEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, _, ok := s.loadSessionForMember(w, r, sessionID, currentUserID(r)); !ok {
+	if _, _, _, _, ok := s.loadSessionForMember(w, r, sessionID, currentUserID(r)); !ok {
 		return
 	}
 
@@ -434,25 +607,25 @@ func (s *Server) handleSessionEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) loadSessionForMember(w http.ResponseWriter, r *http.Request, sessionID, userID int64) (int64, string, bool) {
-	var groupID int64
-	var mode string
+func (s *Server) loadSessionForMember(w http.ResponseWriter, r *http.Request, sessionID, userID int64) (int64, string, string, int64, bool) {
+	var groupID, seed int64
+	var mode, status string
 	err := s.store.DB.QueryRowContext(r.Context(), `
-		SELECT group_id, mode FROM swipe_sessions WHERE id = ?
-	`, sessionID).Scan(&groupID, &mode)
+		SELECT group_id, mode, status, seed FROM swipe_sessions WHERE id = ?
+	`, sessionID).Scan(&groupID, &mode, &status, &seed)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
-			return 0, "", false
+			return 0, "", "", 0, false
 		}
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to load session"})
-		return 0, "", false
+		return 0, "", "", 0, false
 	}
 	if !s.isGroupMember(r, groupID, userID) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
-		return 0, "", false
+		return 0, "", "", 0, false
 	}
-	return groupID, mode, true
+	return groupID, mode, status, seed, true
 }
 
 func (s *Server) resolveOrigin(r *http.Request, groupID int64, tmdbID int, hint string) string {

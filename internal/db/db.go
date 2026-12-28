@@ -47,6 +47,9 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("apply schema: %w", err)
 	}
 
+	// Lightweight additive migration for existing DBs created before lobby/seed support.
+	_, _ = conn.Exec(`ALTER TABLE swipe_sessions ADD COLUMN seed INTEGER NOT NULL DEFAULT 0`)
+
 	return &Store{DB: conn}, nil
 }
 
