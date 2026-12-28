@@ -101,6 +101,7 @@ func (s *Server) Router() http.Handler {
 		})
 	})
 
+	indexHTML, _ := fs.ReadFile(web.Assets, "index.html")
 	fileServer := http.FileServer(http.FS(web.Assets))
 	r.NotFound(func(w http.ResponseWriter, req *http.Request) {
 		if strings.HasPrefix(req.URL.Path, "/api/") {
@@ -108,10 +109,17 @@ func (s *Server) Router() http.Handler {
 			return
 		}
 		clean := strings.TrimPrefix(path.Clean(req.URL.Path), "/")
-		if clean == "" || clean == "." {
-			req.URL.Path = "/index.html"
-		} else if _, err := fs.Stat(web.Assets, clean); err != nil {
-			req.URL.Path = "/index.html"
+		if clean == "" || clean == "." || clean == "index.html" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(indexHTML)
+			return
+		}
+		if _, err := fs.Stat(web.Assets, clean); err != nil {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(indexHTML)
+			return
 		}
 		fileServer.ServeHTTP(w, req)
 	})

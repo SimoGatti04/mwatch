@@ -48,6 +48,16 @@ func TestHealthAndAuthFlow(t *testing.T) {
 	}
 	resp.Body.Close()
 
+	// 1b. GET / serves PWA index.html with 200 (no 301 redirect loop)
+	noRedir := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	resp, err = noRedir.Get(ts.URL + "/")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on /, got %v %v", resp.StatusCode, err)
+	}
+	resp.Body.Close()
+
 	// 2. /api/auth/me without cookie -> 401
 	resp, err = http.Get(ts.URL + "/api/auth/me")
 	if err != nil || resp.StatusCode != http.StatusUnauthorized {
