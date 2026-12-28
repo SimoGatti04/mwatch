@@ -82,7 +82,7 @@ func (c *Client) AuthenticateByName(ctx context.Context, username, password stri
 		return UserInfo{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Emby-Authorization", c.authHeader())
+	req.Header.Set("Authorization", c.authHeader())
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -113,7 +113,7 @@ func (c *Client) ListMovies(ctx context.Context) ([]MovieItem, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("X-Emby-Token", c.apiKey)
+	req.Header.Set("Authorization", fmt.Sprintf(`%s, Token="%s"`, c.authHeader(), c.apiKey))
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -164,7 +164,7 @@ func (c *Client) ListWatchedTmdbIDs(ctx context.Context, jellyfinUserID string) 
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("X-Emby-Token", c.apiKey)
+	req.Header.Set("Authorization", fmt.Sprintf(`%s, Token="%s"`, c.authHeader(), c.apiKey))
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
