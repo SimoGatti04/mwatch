@@ -1,4 +1,4 @@
-const CACHE_NAME = "mwatch-shell-v1";
+const CACHE_NAME = "mwatch-shell-v2";
 const SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/manifest.webmanifest", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
@@ -20,7 +20,16 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname.startsWith("/api/") || url.pathname === "/healthz") {
     return;
   }
+  // Network-first so UI updates always appear immediately; cache is offline fallback.
   event.respondWith(
-    caches.match(event.request).then((cached) => cached || fetch(event.request))
+    fetch(event.request)
+      .then((resp) => {
+        if (resp.ok && event.request.method === "GET") {
+          const clone = resp.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+        }
+        return resp;
+      })
+      .catch(() => caches.match(event.request))
   );
 });
