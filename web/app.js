@@ -53,6 +53,38 @@
     return data;
   }
 
+  let lobbyPoll = null;
+  function stopLobbyPoll() {
+    if (lobbyPoll) {
+      clearInterval(lobbyPoll);
+      lobbyPoll = null;
+    }
+  }
+  function startLobbyPoll() {
+    stopLobbyPoll();
+    lobbyPoll = setInterval(async () => {
+      if (!state.group || state.tab !== "swipe" || $modal.innerHTML) return;
+      try {
+        const data = await api(`/api/groups/${state.group.id}`);
+        const prev = state.session;
+        const next = data.active_session || null;
+        if (!prev && next) {
+          state.session = next;
+          connectSSE(next.id);
+          if (next.status === "active") await loadDeck();
+          render();
+        } else if (prev && next && (prev.status !== next.status || (prev.participant_ids || []).length !== (next.participant_ids || []).length)) {
+          state.session = next;
+          if (next.status === "active") {
+            stopLobbyPoll();
+            await loadDeck();
+          }
+          render();
+        }
+      } catch {}
+    }, 2500);
+  }
+
   function closeSSE() {
     if (state.eventSource) {
       state.eventSource.close();
@@ -708,7 +740,14 @@
       };
     });
 
-    if (state.tab === "swipe" && state.session && state.session.status === "active") bindSwipeGestures();
+    if (state.tab === "swipe" && state.session && state.session.status === "active") {
+      stopLobbyPoll();
+      bindSwipeGestures();
+    } else if (state.tab === "swipe" && (!state.session || state.session.status === "waiting")) {
+      startLobbyPoll();
+    } else {
+      stopLobbyPoll();
+    }
   }
 
   function render() {

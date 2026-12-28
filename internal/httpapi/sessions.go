@@ -128,6 +128,39 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
+
+	// If there is already a waiting session in this group for the same mode,
+	// join it automatically instead of overwriting the other player's lobby.
+	var existingID int64
+	if err := s.store.DB.QueryRowContext(r.Context(), `
+		SELECT id FROM swipe_sessions
+		WHERE group_id = ? AND mode = ? AND status = 'waiting'
+		ORDER BY id DESC LIMIT 1
+	`, groupID, body.Mode).Scan(&existingID); err == nil && existingID > 0 {
+		_, _ = s.store.DB.ExecContext(r.Context(), `
+			INSERT OR IGNORE INTO session_participants (session_id, user_id, joined_at)
+			VALUES (?, ?, ?)
+		`, existingID, userID, now)
+
+		var memberCount, participantCount int
+		_ = s.store.DB.QueryRowContext(r.Context(), `SELECT count(*) FROM group_members WHERE group_id = ?`, groupID).Scan(&memberCount)
+		_ = s.store.DB.QueryRowContext(r.Context(), `SELECT count(*) FROM session_participants WHERE session_id = ?`, existingID).Scan(&participantCount)
+
+		startedNow := false
+		if memberCount > 0 && participantCount >= memberCount {
+			_, _ = s.store.DB.ExecContext(r.Context(), `UPDATE swipe_sessions SET status = 'active' WHERE id = ?`, existingID)
+			startedNow = true
+		}
+		sd, _ := s.loadSessionDTO(r.Context(), existingID)
+		if startedNow {
+			s.hub.Publish(existingID, "session_started", sd)
+		} else {
+			s.hub.Publish(existingID, "participant_joined", sd)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"session": sd})
+		return
+	}
+
 	seed := randomSeed()
 
 	// Close any previous waiting/active session in this group.
