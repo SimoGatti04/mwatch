@@ -129,14 +129,15 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 
 	now := time.Now().UTC().Format(time.RFC3339)
 
-	// If there is already a waiting session in this group for the same mode,
+	// If there is a fresh waiting session (<10m) in this group for the same mode,
 	// join it automatically instead of overwriting the other player's lobby.
+	cutoff := time.Now().UTC().Add(-10 * time.Minute).Format(time.RFC3339)
 	var existingID int64
 	if err := s.store.DB.QueryRowContext(r.Context(), `
 		SELECT id FROM swipe_sessions
-		WHERE group_id = ? AND mode = ? AND status = 'waiting'
+		WHERE group_id = ? AND mode = ? AND status = 'waiting' AND created_at >= ?
 		ORDER BY id DESC LIMIT 1
-	`, groupID, body.Mode).Scan(&existingID); err == nil && existingID > 0 {
+	`, groupID, body.Mode, cutoff).Scan(&existingID); err == nil && existingID > 0 {
 		_, _ = s.store.DB.ExecContext(r.Context(), `
 			INSERT OR IGNORE INTO session_participants (session_id, user_id, joined_at)
 			VALUES (?, ?, ?)

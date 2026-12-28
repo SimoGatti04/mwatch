@@ -191,3 +191,13 @@ func (c *Client) ListWatchedTmdbIDs(ctx context.Context, jellyfinUserID string) 
 	}
 	return watched, nil
 }
+
+func (c *Client) FetchPoster(ctx context.Context, itemID string) (*http.Response, error) {
+	url := fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=600&quality=90", c.baseURL, itemID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", fmt.Sprintf(`%s, Token="%s"`, c.authHeader(), c.apiKey))
+	return c.httpClient.Do(req)
+}

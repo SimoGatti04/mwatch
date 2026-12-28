@@ -30,10 +30,9 @@
       .replaceAll("'", "&#39;");
   }
 
-  function posterUrl(path) {
-    if (!path) return "";
-    if (path.startsWith("http")) return path;
-    return TMDB_IMG + path;
+  function posterUrl(tmdbId) {
+    if (!tmdbId) return "";
+    return `/api/posters/${tmdbId}`;
   }
 
   function toast(msg) {
@@ -73,7 +72,12 @@
           connectSSE(next.id);
           if (next.status === "active") await loadDeck();
           render();
-        } else if (prev && next && (prev.status !== next.status || (prev.participant_ids || []).length !== (next.participant_ids || []).length)) {
+        } else if (prev && !next) {
+          state.session = null;
+          state.deck = [];
+          closeSSE();
+          render();
+        } else if (prev && next && (prev.status !== next.status || prev.id !== next.id || (prev.participant_ids || []).length !== (next.participant_ids || []).length)) {
           state.session = next;
           if (next.status === "active") {
             stopLobbyPoll();
@@ -211,7 +215,7 @@
 
   function showMatchModal(match) {
     const isCatalog = match.origin === "catalog" || match.in_catalog;
-    const img = posterUrl(match.poster_path);
+    const img = posterUrl(match.tmdb_id);
     $modal.innerHTML = `
       <div class="modal-backdrop" id="match-backdrop">
         <div class="modal">
@@ -493,11 +497,12 @@
     }
 
     const renderCard = (c, isTop) => {
-      const img = posterUrl(c.poster_path);
+      const img = posterUrl(c.tmdb_id);
       return `
         <div class="swipe-card ${isTop ? "top" : ""}" style="${isTop ? "" : "transform:scale(0.95) translateY(10px);opacity:0.5;pointer-events:none"}">
           ${isTop ? `<div class="stamp stamp-like">LIKE</div><div class="stamp stamp-pass">PASS</div>` : ""}
-          ${img ? `<img class="swipe-poster" src="${esc(img)}" alt="" draggable="false" />` : `<div class="poster-fallback">${esc(c.title)}</div>`}
+          <div class="poster-fallback">${esc(c.title)}</div>
+          ${img ? `<img class="swipe-poster" src="${esc(img)}" alt="" draggable="false" onerror="this.style.display='none'" />` : ""}
           <div class="swipe-scrim">
             <div class="row">${badge(c.origin, c.in_catalog, "")}<span class="tiny">${c.year ? esc(c.year) : ""}${c.runtime_minutes ? ` · ${c.runtime_minutes}m` : ""}</span></div>
             <div class="swipe-title">${esc(c.title)}</div>
@@ -531,7 +536,7 @@
           .map(
             (it) => `
           <div class="card row">
-            ${it.poster_path ? `<img class="item-poster" src="${esc(posterUrl(it.poster_path))}" alt="" />` : `<div class="item-poster"></div>`}
+            <img class="item-poster" src="${esc(posterUrl(it.tmdb_id))}" alt="" onerror="this.style.visibility='hidden'" />
             <div class="stack-sm grow">
               <strong>${esc(it.title)}</strong>
               <div class="row" style="flex-wrap:wrap;gap:6px">
@@ -590,7 +595,7 @@
       .map(
         (m) => `
       <div class="card row">
-        ${m.poster_path ? `<img class="item-poster" src="${esc(posterUrl(m.poster_path))}" alt="" />` : `<div class="item-poster"></div>`}
+        <img class="item-poster" src="${esc(posterUrl(m.tmdb_id))}" alt="" onerror="this.style.visibility='hidden'" />
         <div class="stack-sm grow">
           <strong>${esc(m.title)}</strong>
           <div class="row">${badge(m.origin, m.in_catalog, m.action_taken === "download_requested" ? "requested" : "")}</div>

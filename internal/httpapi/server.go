@@ -101,6 +101,7 @@ func (s *Server) Router() http.Handler {
 			r.Get("/sessions/{id}/matches", s.handleGetMatches)
 			r.Get("/sessions/{id}/events", s.handleSessionEvents)
 			r.Post("/matches/{id}/request-download", s.handleRequestMatchDownload)
+			r.Get("/posters/{tmdb_id}", s.handlePoster)
 		})
 	})
 
