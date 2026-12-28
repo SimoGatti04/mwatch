@@ -70,3 +70,21 @@ func (s *Server) handlePoster(w http.ResponseWriter, r *http.Request) {
 
 	w.WriteHeader(http.StatusNotFound)
 }
+
+func (s *Server) handleTrailer(w http.ResponseWriter, r *http.Request) {
+	tmdbID, ok := parseIDParam(w, r, "tmdb_id")
+	if !ok {
+		return
+	}
+	if s.seerr == nil {
+		writeJSON(w, http.StatusOK, map[string]string{"key": ""})
+		return
+	}
+	info, err := s.seerr.GetMovieTrailer(r.Context(), int(tmdbID))
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]string{"key": ""})
+		return
+	}
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	writeJSON(w, http.StatusOK, info)
+}

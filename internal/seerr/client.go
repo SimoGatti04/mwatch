@@ -211,3 +211,77 @@ func (c *Client) RequestMovie(ctx context.Context, tmdbID int) error {
 	}
 	return nil
 }
+
+type TrailerInfo struct {
+	Key  string `json:"key"`
+	Name string `json:"name"`
+	Lang string `json:"lang"`
+}
+
+func (c *Client) GetMovieTrailer(ctx context.Context, tmdbID int) (TrailerInfo, error) {
+	// 1. Default Seerr locale (it)
+	if info, err := c.fetchTrailerForLang(ctx, tmdbID, "it", ""); err == nil && info.Key != "" {
+		return info, nil
+	}
+	// 2. Fallback to English
+	if info, err := c.fetchTrailerForLang(ctx, tmdbID, "en", "?language=en"); err == nil && info.Key != "" {
+		return info, nil
+	}
+	return TrailerInfo{}, nil
+}
+
+func (c *Client) fetchTrailerForLang(ctx context.Context, tmdbID int, lang, query string) (TrailerInfo, error) {
+	url := fmt.Sprintf("%s/api/v1/movie/%d%s", c.baseURL, tmdbID, query)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return TrailerInfo{}, err
+	}
+	req.Header.Set("X-Api-Key", c.apiKey)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return TrailerInfo{}, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return TrailerInfo{}, fmt.Errorf("seerr trailer returned HTTP %d", resp.StatusCode)
+	}
+
+	var parsed struct {
+		RelatedVideos []struct {
+			Site string `json:"site"`
+			Key  string `json:"key"`
+			Name string `json:"name"`
+			Type string `json:"type"`
+		} `json:"relatedVideos"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		return TrailerInfo{}, err
+	}
+
+	var best TrailerInfo
+	bestScore := -1
+	for _, v := range parsed.RelatedVideos {
+		if !strings.EqualFold(v.Site, "YouTube") || v.Key == "" {
+			continue
+		}
+		score := 0
+		if strings.EqualFold(v.Type, "Trailer") {
+			score += 10
+		} else if strings.EqualFold(v.Type, "Teaser") {
+			score += 5
+		} else {
+			continue
+		}
+		low := strings.ToLower(v.Name)
+		if lang == "it" && (strings.Contains(low, "italiano") || strings.Contains(low, " ita")) {
+			score += 5
+		}
+		if score > bestScore {
+			bestScore = score
+			best = TrailerInfo{Key: v.Key, Name: v.Name, Lang: lang}
+		}
+	}
+	return best, nil
+}

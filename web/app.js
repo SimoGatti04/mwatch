@@ -35,6 +35,25 @@
     return `/api/posters/${tmdbId}`;
   }
 
+  const trailerCache = new Map();
+  async function loadTrailerForTopCard(tmdbId) {
+    if (!tmdbId) return;
+    let info = trailerCache.get(tmdbId);
+    if (info === undefined) {
+      try {
+        info = await api(`/api/trailers/${tmdbId}`);
+      } catch {
+        info = { key: "" };
+      }
+      trailerCache.set(tmdbId, info);
+    }
+    if (!info || !info.key) return;
+    const slot = document.querySelector(`.swipe-card.top[data-tmdb="${tmdbId}"] .trailer-slot`);
+    if (!slot || slot.dataset.loaded === "1") return;
+    slot.dataset.loaded = "1";
+    slot.innerHTML = `<div class="swipe-trailer-wrap"><iframe class="swipe-trailer" src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(info.key)}?rel=0&modestbranding=1&playsinline=1" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe></div>`;
+  }
+
   function toast(msg) {
     $toast.innerHTML = `<div class="toast">${esc(msg)}</div>`;
     clearTimeout(toast._t);
@@ -499,10 +518,11 @@
     const renderCard = (c, isTop) => {
       const img = posterUrl(c.tmdb_id);
       return `
-        <div class="swipe-card ${isTop ? "top" : ""}" style="${isTop ? "" : "transform:scale(0.95) translateY(10px);opacity:0.5;pointer-events:none"}">
+        <div class="swipe-card ${isTop ? "top" : ""}" data-tmdb="${c.tmdb_id}" style="${isTop ? "" : "transform:scale(0.95) translateY(10px);opacity:0.5;pointer-events:none"}">
           ${isTop ? `<div class="stamp stamp-like">LIKE</div><div class="stamp stamp-pass">PASS</div>` : ""}
           <div class="poster-fallback">${esc(c.title)}</div>
           ${img ? `<img class="swipe-poster" src="${esc(img)}" alt="" draggable="false" onerror="this.style.display='none'" />` : ""}
+          ${isTop ? `<div class="trailer-slot"></div>` : ""}
           <div class="swipe-scrim">
             <div class="row">${badge(c.origin, c.in_catalog, "")}<span class="tiny">${c.year ? esc(c.year) : ""}${c.runtime_minutes ? ` · ${c.runtime_minutes}m` : ""}</span></div>
             <div class="swipe-title">${esc(c.title)}</div>
@@ -748,6 +768,7 @@
     if (state.tab === "swipe" && state.session && state.session.status === "active") {
       stopLobbyPoll();
       bindSwipeGestures();
+      if (state.deck[0]) loadTrailerForTopCard(state.deck[0].tmdb_id);
     } else if (state.tab === "swipe" && (!state.session || state.session.status === "waiting")) {
       startLobbyPoll();
     } else {
