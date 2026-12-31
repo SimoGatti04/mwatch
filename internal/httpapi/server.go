@@ -19,6 +19,7 @@ import (
 	"mwatch/internal/jellyfin"
 	"mwatch/internal/seerr"
 	"mwatch/internal/sse"
+	"mwatch/internal/streamingsync"
 	"mwatch/internal/syncer"
 	"mwatch/web"
 )
@@ -33,6 +34,7 @@ type Server struct {
 	jellyfin          *jellyfin.Client
 	seerr             *seerr.Client
 	syncer            *syncer.Engine
+	streaming         *streamingsync.Engine
 	hub               *sse.Hub
 	jellyfinPublicURL string
 }
@@ -51,6 +53,7 @@ func NewServer(
 	jf *jellyfin.Client,
 	sr *seerr.Client,
 	syncEng *syncer.Engine,
+	streamingEng *streamingsync.Engine,
 	jellyfinPublicURL string,
 ) *Server {
 	return &Server{
@@ -59,9 +62,14 @@ func NewServer(
 		jellyfin:          jf,
 		seerr:             sr,
 		syncer:            syncEng,
+		streaming:         streamingEng,
 		hub:               sse.NewHub(),
 		jellyfinPublicURL: strings.TrimRight(jellyfinPublicURL, "/"),
 	}
+}
+
+func computeIntersectionForResponse(users []streamingsync.UserPref) []string {
+	return streamingsync.ComputeIntersection(users)
 }
 
 func (s *Server) Router() http.Handler {
@@ -103,6 +111,16 @@ func (s *Server) Router() http.Handler {
 			r.Post("/matches/{id}/request-download", s.handleRequestMatchDownload)
 			r.Get("/posters/{tmdb_id}", s.handlePoster)
 			r.Get("/trailers/{tmdb_id}", s.handleTrailer)
+
+			// Streaming Sync (Excludarr-style)
+			r.Get("/streaming/providers", s.handleStreamingProviders)
+			r.Get("/streaming/preferences", s.handleGetStreamingPrefs)
+			r.Put("/streaming/preferences", s.handleSetStreamingPrefs)
+			r.Get("/streaming/status", s.handleStreamingStatus)
+			r.Put("/streaming/settings", s.handleUpdateStreamingSettings)
+			r.Post("/streaming/scan", s.handleStreamingScan)
+			r.Post("/streaming/apply", s.handleStreamingApply)
+			r.Post("/streaming/apply-all", s.handleStreamingApplyAll)
 		})
 	})
 

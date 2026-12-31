@@ -64,7 +64,7 @@ func TestGroupsSimultaneousLobbyShuffleMatchAndDownload(t *testing.T) {
 		(999, 'movie', 'In Catalog Movie', 2024, 'jf-999', 1, 't')`)
 
 	mgr := auth.NewManager("test-secret", false)
-	srv := NewServer(store, mgr, nil, seerr.NewClient(seerrMock.URL, "sr-key"), nil, "https://stream.simogatti.it")
+	srv := NewServer(store, mgr, nil, seerr.NewClient(seerrMock.URL, "sr-key"), nil, nil, "https://stream.simogatti.it")
 	ts := httptest.NewServer(srv.Router())
 	defer ts.Close()
 

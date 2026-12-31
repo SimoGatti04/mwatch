@@ -1,5 +1,5 @@
-const CACHE_NAME = "mwatch-shell-v6";
-const SHELL = ["/", "/index.html", "/styles.css?v=5", "/app.js?v=5", "/manifest.webmanifest", "/icon.svg"];
+const CACHE_NAME = "mwatch-shell-v7";
+const SHELL = ["/", "/index.html", "/styles.css?v=6", "/app.js?v=6", "/manifest.webmanifest", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL)));
@@ -20,7 +20,6 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname.startsWith("/api/") || url.pathname === "/healthz") {
     return;
   }
-  // Network-first so UI updates always appear immediately; cache is offline fallback.
   event.respondWith(
     fetch(event.request)
       .then((resp) => {

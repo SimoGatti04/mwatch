@@ -37,7 +37,7 @@ func TestHealthAndAuthFlow(t *testing.T) {
 	}
 	defer store.Close()
 
-	srv := NewServer(store, auth.NewManager("test-secret", false), jellyfin.NewClient(jfMock.URL, ""), nil, nil, "https://stream.simogatti.it")
+	srv := NewServer(store, auth.NewManager("test-secret", false), jellyfin.NewClient(jfMock.URL, ""), nil, nil, nil, "https://stream.simogatti.it")
 	ts := httptest.NewServer(srv.Router())
 	defer ts.Close()
 

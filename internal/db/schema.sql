@@ -90,3 +90,47 @@ CREATE TABLE IF NOT EXISTS matches (
     matched_at    TEXT NOT NULL,
     UNIQUE (session_id, tmdb_id, media_type)
 );
+
+CREATE TABLE IF NOT EXISTS user_streaming_prefs (
+    user_id         INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    configured      INTEGER NOT NULL DEFAULT 0,
+    providers_json  TEXT NOT NULL DEFAULT '[]',
+    updated_at      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS streaming_sync_settings (
+    id           INTEGER PRIMARY KEY CHECK (id = 1),
+    mode         TEXT NOT NULL DEFAULT 'dry_run' CHECK (mode IN ('dry_run', 'manual', 'auto')),
+    region       TEXT NOT NULL DEFAULT 'IT',
+    last_run_at  TEXT,
+    updated_at   TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS streaming_sync_items (
+    media_type              TEXT NOT NULL CHECK (media_type IN ('movie', 'series')),
+    arr_id                  INTEGER NOT NULL,
+    tmdb_id                 INTEGER NOT NULL,
+    title                   TEXT NOT NULL,
+    year                    INTEGER,
+    has_file                INTEGER NOT NULL DEFAULT 0,
+    monitored               INTEGER NOT NULL DEFAULT 0,
+    managed_by_sync         INTEGER NOT NULL DEFAULT 0,
+    matched_providers_json  TEXT NOT NULL DEFAULT '[]',
+    pending_action          TEXT NOT NULL DEFAULT 'none' CHECK (pending_action IN ('none', 'delete_unmonitor', 'readd')),
+    last_checked_at         TEXT NOT NULL,
+    PRIMARY KEY (media_type, arr_id)
+);
+
+CREATE TABLE IF NOT EXISTS streaming_sync_events (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    action          TEXT NOT NULL,
+    media_type      TEXT,
+    arr_id          INTEGER,
+    tmdb_id         INTEGER,
+    title           TEXT,
+    providers_json  TEXT,
+    mode            TEXT NOT NULL,
+    status          TEXT NOT NULL CHECK (status IN ('ok', 'dry_run', 'error')),
+    message         TEXT,
+    created_at      TEXT NOT NULL
+);
