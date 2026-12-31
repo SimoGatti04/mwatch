@@ -115,6 +115,7 @@ CREATE TABLE IF NOT EXISTS streaming_sync_items (
     has_file                INTEGER NOT NULL DEFAULT 0,
     monitored               INTEGER NOT NULL DEFAULT 0,
     managed_by_sync         INTEGER NOT NULL DEFAULT 0,
+    excluded                INTEGER NOT NULL DEFAULT 0,
     matched_providers_json  TEXT NOT NULL DEFAULT '[]',
     pending_action          TEXT NOT NULL DEFAULT 'none' CHECK (pending_action IN ('none', 'delete_unmonitor', 'readd')),
     last_checked_at         TEXT NOT NULL,

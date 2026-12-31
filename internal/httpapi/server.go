@@ -121,6 +121,7 @@ func (s *Server) Router() http.Handler {
 			r.Post("/streaming/scan", s.handleStreamingScan)
 			r.Post("/streaming/apply", s.handleStreamingApply)
 			r.Post("/streaming/apply-all", s.handleStreamingApplyAll)
+			r.Post("/streaming/exclude", s.handleStreamingExclude)
 		})
 	})
 

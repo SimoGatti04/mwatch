@@ -38,6 +38,7 @@ type SyncItem struct {
 	HasFile          bool     `json:"has_file"`
 	Monitored        bool     `json:"monitored"`
 	ManagedBySync    bool     `json:"managed_by_sync"`
+	Excluded         bool     `json:"excluded"`
 	MatchedProviders []string `json:"matched_providers"`
 	PendingAction    string   `json:"pending_action"`
 	LastCheckedAt    string   `json:"last_checked_at"`
@@ -290,11 +291,12 @@ func (e *Engine) Scan(ctx context.Context) (ScanSummary, error) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	for _, it := range all {
 		summary.Scanned++
-		var managedInt int
+		var managedInt, excludedInt int
 		_ = e.store.DB.QueryRowContext(ctx, `
-			SELECT managed_by_sync FROM streaming_sync_items WHERE media_type = ? AND arr_id = ?
-		`, it.MediaType, it.ArrID).Scan(&managedInt)
+			SELECT managed_by_sync, COALESCE(excluded, 0) FROM streaming_sync_items WHERE media_type = ? AND arr_id = ?
+		`, it.MediaType, it.ArrID).Scan(&managedInt, &excludedInt)
 		managed := managedInt == 1
+		excluded := excludedInt == 1
 
 		var matched []string
 		if len(inter) > 0 && e.tmdb.Configured() {
@@ -310,12 +312,14 @@ func (e *Engine) Scan(ctx context.Context) (ScanSummary, error) {
 		}
 
 		pending := "none"
-		if it.HasFile && len(matched) > 0 {
-			pending = "delete_unmonitor"
-			summary.DeletePending++
-		} else if managed && !it.HasFile && len(matched) == 0 {
-			pending = "readd"
-			summary.ReaddPending++
+		if !excluded {
+			if it.HasFile && len(matched) > 0 {
+				pending = "delete_unmonitor"
+				summary.DeletePending++
+			} else if managed && !it.HasFile && len(matched) == 0 {
+				pending = "readd"
+				summary.ReaddPending++
+			}
 		}
 
 		matchedJSON, _ := json.Marshal(matched)
@@ -327,8 +331,8 @@ func (e *Engine) Scan(ctx context.Context) (ScanSummary, error) {
 			monInt = 1
 		}
 		_, _ = e.store.DB.ExecContext(ctx, `
-			INSERT INTO streaming_sync_items (media_type, arr_id, tmdb_id, title, year, has_file, monitored, managed_by_sync, matched_providers_json, pending_action, last_checked_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			INSERT INTO streaming_sync_items (media_type, arr_id, tmdb_id, title, year, has_file, monitored, managed_by_sync, excluded, matched_providers_json, pending_action, last_checked_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(media_type, arr_id) DO UPDATE SET
 				tmdb_id = excluded.tmdb_id,
 				title = excluded.title,
@@ -338,7 +342,7 @@ func (e *Engine) Scan(ctx context.Context) (ScanSummary, error) {
 				matched_providers_json = excluded.matched_providers_json,
 				pending_action = excluded.pending_action,
 				last_checked_at = excluded.last_checked_at
-		`, it.MediaType, it.ArrID, it.TMDBID, it.Title, it.Year, hasFileInt, monInt, managedInt, string(matchedJSON), pending, now)
+		`, it.MediaType, it.ArrID, it.TMDBID, it.Title, it.Year, hasFileInt, monInt, managedInt, excludedInt, string(matchedJSON), pending, now)
 
 		if settings.Mode == "auto" && pending != "none" {
 			if err := e.ApplyItem(ctx, it.MediaType, it.ArrID); err != nil {
@@ -366,14 +370,17 @@ func (e *Engine) ApplyItem(ctx context.Context, mediaType string, arrID int64) e
 		return err
 	}
 	var item SyncItem
-	var hasFileInt, monInt, managedInt int
+	var hasFileInt, monInt, managedInt, excludedInt int
 	var matchedRaw string
 	err = e.store.DB.QueryRowContext(ctx, `
-		SELECT media_type, arr_id, tmdb_id, title, COALESCE(year, 0), has_file, monitored, managed_by_sync, matched_providers_json, pending_action, last_checked_at
+		SELECT media_type, arr_id, tmdb_id, title, COALESCE(year, 0), has_file, monitored, managed_by_sync, COALESCE(excluded, 0), matched_providers_json, pending_action, last_checked_at
 		FROM streaming_sync_items WHERE media_type = ? AND arr_id = ?
-	`, mediaType, arrID).Scan(&item.MediaType, &item.ArrID, &item.TMDBID, &item.Title, &item.Year, &hasFileInt, &monInt, &managedInt, &matchedRaw, &item.PendingAction, &item.LastCheckedAt)
+	`, mediaType, arrID).Scan(&item.MediaType, &item.ArrID, &item.TMDBID, &item.Title, &item.Year, &hasFileInt, &monInt, &managedInt, &excludedInt, &matchedRaw, &item.PendingAction, &item.LastCheckedAt)
 	if err != nil {
 		return err
+	}
+	if excludedInt == 1 {
+		return nil
 	}
 	_ = json.Unmarshal([]byte(matchedRaw), &item.MatchedProviders)
 	if item.PendingAction == "none" {
@@ -434,9 +441,44 @@ func (e *Engine) ApplyAll(ctx context.Context) (int, int, error) {
 	return applied, failed, nil
 }
 
+func (e *Engine) SetExcluded(ctx context.Context, mediaType string, arrID int64, excluded bool) error {
+	settings, err := e.EnsureSettings(ctx, "IT")
+	if err != nil {
+		return err
+	}
+	var title string
+	var tmdbID int64
+	err = e.store.DB.QueryRowContext(ctx, `
+		SELECT title, tmdb_id FROM streaming_sync_items WHERE media_type = ? AND arr_id = ?
+	`, mediaType, arrID).Scan(&title, &tmdbID)
+	if err != nil {
+		return err
+	}
+	excInt := 0
+	action := "unexclude"
+	msg := "Esclusione rimossa"
+	if excluded {
+		excInt = 1
+		action = "exclude"
+		msg = "Titolo escluso dallo Streaming Sync"
+		_, err = e.store.DB.ExecContext(ctx, `
+			UPDATE streaming_sync_items SET excluded = 1, pending_action = 'none' WHERE media_type = ? AND arr_id = ?
+		`, mediaType, arrID)
+	} else {
+		_, err = e.store.DB.ExecContext(ctx, `
+			UPDATE streaming_sync_items SET excluded = ? WHERE media_type = ? AND arr_id = ?
+		`, excInt, mediaType, arrID)
+	}
+	if err != nil {
+		return err
+	}
+	e.logEvent(ctx, action, mediaType, arrID, tmdbID, title, nil, settings.Mode, "ok", msg)
+	return nil
+}
+
 func (e *Engine) ListItems(ctx context.Context, where string) ([]SyncItem, error) {
 	q := `
-		SELECT media_type, arr_id, tmdb_id, title, COALESCE(year, 0), has_file, monitored, managed_by_sync, matched_providers_json, pending_action, last_checked_at
+		SELECT media_type, arr_id, tmdb_id, title, COALESCE(year, 0), has_file, monitored, managed_by_sync, COALESCE(excluded, 0), matched_providers_json, pending_action, last_checked_at
 		FROM streaming_sync_items`
 	if where != "" {
 		q += " WHERE " + where
@@ -450,14 +492,15 @@ func (e *Engine) ListItems(ctx context.Context, where string) ([]SyncItem, error
 	out := []SyncItem{}
 	for rows.Next() {
 		var it SyncItem
-		var hf, mon, mbs int
+		var hf, mon, mbs, exc int
 		var raw string
-		if err := rows.Scan(&it.MediaType, &it.ArrID, &it.TMDBID, &it.Title, &it.Year, &hf, &mon, &mbs, &raw, &it.PendingAction, &it.LastCheckedAt); err != nil {
+		if err := rows.Scan(&it.MediaType, &it.ArrID, &it.TMDBID, &it.Title, &it.Year, &hf, &mon, &mbs, &exc, &raw, &it.PendingAction, &it.LastCheckedAt); err != nil {
 			return nil, err
 		}
 		it.HasFile = hf == 1
 		it.Monitored = mon == 1
 		it.ManagedBySync = mbs == 1
+		it.Excluded = exc == 1
 		_ = json.Unmarshal([]byte(raw), &it.MatchedProviders)
 		if it.MatchedProviders == nil {
 			it.MatchedProviders = []string{}

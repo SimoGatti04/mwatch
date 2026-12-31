@@ -610,6 +610,7 @@
     const inter = s.intersection || [];
     const pending = s.pending_items || [];
     const managed = s.managed_items || [];
+    const excluded = s.excluded_items || [];
     const events = s.events || [];
     const me = users.find((u) => u.user_id === state.user?.id);
     const draft = state.myProvidersDraft || new Set(me?.providers || []);
@@ -652,13 +653,30 @@
             <td><span class="badge badge-muted mono">${esc(it.media_type)}</span></td>
             <td>${it.pending_action === "delete_unmonitor" ? `<span class="badge badge-warn">delete-unmonitor</span>` : `<span class="badge badge-ok">re-add</span>`}</td>
             <td><div class="row-wrap">${(it.matched_providers || []).map((p) => `<span class="badge badge-info">${esc(providerName(p))}</span>`).join("") || `<span class="tiny">nessuna</span>`}</div></td>
-            <td style="text-align:right">
+            <td style="text-align:right;white-space:nowrap">
+              <button class="btn btn-ghost btn-sm" data-exclude-type="${esc(it.media_type)}" data-exclude-id="${it.arr_id}" data-exclude-val="1">Escludi</button>
               <button class="btn ${it.pending_action === "delete_unmonitor" ? "btn-danger" : "btn-like"} btn-sm" data-apply-type="${esc(it.media_type)}" data-apply-id="${it.arr_id}">Applica</button>
             </td>
           </tr>`
           )
           .join("")
       : `<tr><td colspan="5" class="muted" style="text-align:center;padding:18px">Nessuna azione in attesa.</td></tr>`;
+
+    const excludedRows = excluded.length
+      ? excluded
+          .map(
+            (it) => `
+          <tr>
+            <td><strong>${esc(it.title)}</strong> ${it.year ? `<span class="tiny mono">(${esc(it.year)})</span>` : ""}</td>
+            <td><span class="badge badge-muted mono">${esc(it.media_type)}</span></td>
+            <td><div class="row-wrap">${(it.matched_providers || []).map((p) => `<span class="badge badge-info">${esc(providerName(p))}</span>`).join("") || `<span class="tiny">—</span>`}</div></td>
+            <td style="text-align:right">
+              <button class="btn btn-ghost btn-sm" data-exclude-type="${esc(it.media_type)}" data-exclude-id="${it.arr_id}" data-exclude-val="0">Rimuovi</button>
+            </td>
+          </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="4" class="muted" style="text-align:center;padding:16px">Nessun titolo escluso.</td></tr>`;
 
     const managedRows = managed.length
       ? managed
@@ -764,6 +782,16 @@
             <table class="arr-table">
               <thead><tr><th>Titolo</th><th>Tipo</th><th>Azione</th><th>Provider</th><th></th></tr></thead>
               <tbody>${pendingRows}</tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header"><span class="panel-title">Esclusi (${excluded.length})</span></div>
+          <div class="table-wrap">
+            <table class="arr-table">
+              <thead><tr><th>Titolo</th><th>Tipo</th><th>Provider</th><th></th></tr></thead>
+              <tbody>${excludedRows}</tbody>
             </table>
           </div>
         </div>
@@ -1023,6 +1051,20 @@
             body: JSON.stringify({ media_type: btn.dataset.applyType, arr_id: Number(btn.dataset.applyId) }),
           });
           toast("Azione applicata");
+          render();
+        } catch (err) { toast(err.message); btn.disabled = false; }
+      };
+    });
+    document.querySelectorAll("[data-exclude-id]").forEach((btn) => {
+      btn.onclick = async () => {
+        btn.disabled = true;
+        const val = btn.dataset.excludeVal === "1";
+        try {
+          state.streaming = await api("/api/streaming/exclude", {
+            method: "POST",
+            body: JSON.stringify({ media_type: btn.dataset.excludeType, arr_id: Number(btn.dataset.excludeId), excluded: val }),
+          });
+          toast(val ? "Titolo escluso dallo sync" : "Esclusione rimossa");
           render();
         } catch (err) { toast(err.message); btn.disabled = false; }
       };

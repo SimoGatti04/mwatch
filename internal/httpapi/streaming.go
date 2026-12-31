@@ -58,7 +58,7 @@ func (s *Server) handleStreamingStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to load users"})
 		return
 	}
-	pending, err := s.streaming.ListItems(ctx, "pending_action != 'none'")
+	pending, err := s.streaming.ListItems(ctx, "pending_action != 'none' AND COALESCE(excluded, 0) = 0")
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to load pending items"})
 		return
@@ -66,6 +66,11 @@ func (s *Server) handleStreamingStatus(w http.ResponseWriter, r *http.Request) {
 	managed, err := s.streaming.ListItems(ctx, "managed_by_sync = 1")
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to load managed items"})
+		return
+	}
+	excluded, err := s.streaming.ListItems(ctx, "COALESCE(excluded, 0) = 1")
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to load excluded items"})
 		return
 	}
 	events, err := s.streaming.ListEvents(ctx, 25)
@@ -76,14 +81,15 @@ func (s *Server) handleStreamingStatus(w http.ResponseWriter, r *http.Request) {
 
 	// Recompute intersection cleanly using the same pure helper.
 	writeJSON(w, http.StatusOK, map[string]any{
-		"integrations":  s.streaming.Integrations(),
-		"settings":      settings,
-		"providers":     tmdb.Catalog,
-		"users":         users,
-		"intersection":  computeIntersectionForResponse(users),
-		"pending_items": pending,
-		"managed_items": managed,
-		"events":        events,
+		"integrations":   s.streaming.Integrations(),
+		"settings":       settings,
+		"providers":      tmdb.Catalog,
+		"users":          users,
+		"intersection":   computeIntersectionForResponse(users),
+		"pending_items":  pending,
+		"managed_items":  managed,
+		"excluded_items": excluded,
+		"events":         events,
 	})
 }
 
@@ -135,4 +141,21 @@ func (s *Server) handleStreamingApplyAll(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"applied": applied, "failed": failed})
+}
+
+func (s *Server) handleStreamingExclude(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		MediaType string `json:"media_type"`
+		ArrID     int64  `json:"arr_id"`
+		Excluded  bool   `json:"excluded"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json body"})
+		return
+	}
+	if err := s.streaming.SetExcluded(r.Context(), body.MediaType, body.ArrID, body.Excluded); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	s.handleStreamingStatus(w, r)
 }
