@@ -564,3 +564,118 @@ func (e *Engine) logEvent(ctx context.Context, action, mediaType string, arrID, 
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, action, mediaType, arrID, tmdbID, title, string(raw), mode, status, msg, time.Now().UTC().Format(time.RFC3339))
 }
+
+type PreDownloadResult struct {
+	Blocked          bool     `json:"blocked"`
+	Mode             string   `json:"mode"`
+	MatchedProviders []string `json:"matched_providers"`
+	Reason           string   `json:"reason"`
+}
+
+// CheckPreDownload evaluates whether a requested/added title is already on the users' common streaming platforms.
+// It honors per-title exclusions and the current operating mode (dry_run logs only without blocking).
+func (e *Engine) CheckPreDownload(ctx context.Context, mediaType string, arrID int64, seasonNumber int, tmdbID int64, title string) (PreDownloadResult, error) {
+	settings, err := e.EnsureSettings(ctx, "IT")
+	if err != nil {
+		return PreDownloadResult{}, err
+	}
+	res := PreDownloadResult{Mode: settings.Mode, MatchedProviders: []string{}}
+	if tmdbID <= 0 || !e.tmdb.Configured() {
+		return res, nil
+	}
+	users, err := e.ListUserPrefs(ctx)
+	if err != nil {
+		return res, err
+	}
+	inter := ComputeIntersection(users)
+	if len(inter) == 0 {
+		return res, nil
+	}
+
+	// Check exclusion (either exact season or whole-series season_number=0)
+	var exc int
+	if arrID > 0 {
+		_ = e.store.DB.QueryRowContext(ctx, `
+			SELECT COALESCE(excluded, 0) FROM streaming_sync_items WHERE media_type = ? AND arr_id = ? AND season_number IN (?, 0) ORDER BY season_number DESC LIMIT 1
+		`, mediaType, arrID, seasonNumber).Scan(&exc)
+	} else {
+		_ = e.store.DB.QueryRowContext(ctx, `
+			SELECT COALESCE(excluded, 0) FROM streaming_sync_items WHERE media_type = ? AND tmdb_id = ? AND season_number IN (?, 0) LIMIT 1
+		`, mediaType, tmdbID, seasonNumber).Scan(&exc)
+	}
+	if exc == 1 {
+		res.Reason = "excluded"
+		return res, nil
+	}
+
+	var avail []string
+	if mediaType == "series" && seasonNumber > 0 {
+		avail, err = e.tmdb.FetchSeasonFlatrateProviders(ctx, tmdbID, seasonNumber, settings.Region)
+	} else {
+		avail, err = e.tmdb.FetchFlatrateProviders(ctx, mediaType, tmdbID, settings.Region)
+	}
+	if err != nil {
+		return res, err
+	}
+	matched := intersectLists(avail, inter)
+	if len(matched) == 0 {
+		return res, nil
+	}
+	res.MatchedProviders = matched
+	if settings.Mode == "dry_run" {
+		res.Reason = "dry_run"
+		e.logEvent(ctx, "precheck_skip", mediaType, arrID, tmdbID, title, matched, settings.Mode, "dry_run",
+			fmt.Sprintf("Disponibile in intersezione (%v) — dry_run, non bloccato", matched))
+		return res, nil
+	}
+	res.Blocked = true
+	res.Reason = "available_in_intersection"
+	return res, nil
+}
+
+func (e *Engine) RecordArrBlocked(ctx context.Context, mediaType string, arrID int64, seasonNumber int, tmdbID int64, title string, providers []string) error {
+	settings, err := e.EnsureSettings(ctx, "IT")
+	if err != nil {
+		return err
+	}
+	if mediaType == "movie" {
+		if err := e.arr.UnmonitorMovie(ctx, arrID); err != nil {
+			e.logEvent(ctx, "webhook_block", mediaType, arrID, tmdbID, title, providers, settings.Mode, "error", err.Error())
+			return err
+		}
+	} else {
+		if err := e.arr.UnmonitorSeries(ctx, arrID, seasonNumber); err != nil {
+			e.logEvent(ctx, "webhook_block", mediaType, arrID, tmdbID, title, providers, settings.Mode, "error", err.Error())
+			return err
+		}
+	}
+	raw, _ := json.Marshal(providers)
+	now := time.Now().UTC().Format(time.RFC3339)
+	displayTitle := title
+	if mediaType == "series" && seasonNumber > 0 {
+		displayTitle = fmt.Sprintf("%s · S%02d", title, seasonNumber)
+	}
+	_, _ = e.store.DB.ExecContext(ctx, `
+		INSERT INTO streaming_sync_items (media_type, arr_id, season_number, tmdb_id, title, year, has_file, monitored, managed_by_sync, excluded, matched_providers_json, pending_action, last_checked_at)
+		VALUES (?, ?, ?, ?, ?, 0, 0, 0, 1, 0, ?, 'none', ?)
+		ON CONFLICT(media_type, arr_id, season_number) DO UPDATE SET
+			monitored = 0,
+			managed_by_sync = 1,
+			matched_providers_json = excluded.matched_providers_json,
+			pending_action = 'none',
+			last_checked_at = excluded.last_checked_at
+	`, mediaType, arrID, seasonNumber, tmdbID, displayTitle, string(raw), now)
+	e.logEvent(ctx, "webhook_block", mediaType, arrID, tmdbID, displayTitle, providers, settings.Mode, "ok",
+		fmt.Sprintf("Bloccato pre-download: disponibile su %v", providers))
+	return nil
+}
+
+func (e *Engine) LogSeerrDecision(ctx context.Context, mediaType string, tmdbID int64, title string, providers []string, blocked bool, msg string) {
+	settings, _ := e.EnsureSettings(ctx, "IT")
+	action := "seerr_approve"
+	status := "ok"
+	if blocked {
+		action = "seerr_decline"
+	}
+	e.logEvent(ctx, action, mediaType, 0, tmdbID, title, providers, settings.Mode, status, msg)
+}

@@ -285,3 +285,29 @@ func (c *Client) fetchTrailerForLang(ctx context.Context, tmdbID int, lang, quer
 	}
 	return best, nil
 }
+
+func (c *Client) ApproveRequest(ctx context.Context, requestID int64) error {
+	return c.postRequestAction(ctx, requestID, "approve")
+}
+
+func (c *Client) DeclineRequest(ctx context.Context, requestID int64) error {
+	return c.postRequestAction(ctx, requestID, "decline")
+}
+
+func (c *Client) postRequestAction(ctx context.Context, requestID int64, action string) error {
+	url := fmt.Sprintf("%s/api/v1/request/%d/%s", c.baseURL, requestID, action)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-Api-Key", c.apiKey)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("seerr %s request %d: %w", action, requestID, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("seerr %s request %d returned HTTP %d", action, requestID, resp.StatusCode)
+	}
+	return nil
+}

@@ -271,3 +271,35 @@ func (c *Client) ReaddSeries(ctx context.Context, seriesID int64, seasonNumber i
 	cmd := map[string]any{"name": "SeriesSearch", "seriesId": seriesID}
 	return c.doJSON(ctx, http.MethodPost, c.sonarrURL+"/api/v3/command", c.sonarrAPIKey, cmd, nil)
 }
+
+func (c *Client) UnmonitorMovie(ctx context.Context, movieID int64) error {
+	var movie map[string]any
+	url := fmt.Sprintf("%s/api/v3/movie/%d", c.radarrURL, movieID)
+	if err := c.doJSON(ctx, http.MethodGet, url, c.radarrAPIKey, nil, &movie); err != nil {
+		return err
+	}
+	movie["monitored"] = false
+	return c.doJSON(ctx, http.MethodPut, url, c.radarrAPIKey, movie, nil)
+}
+
+func (c *Client) UnmonitorSeries(ctx context.Context, seriesID int64, seasonNumber int) error {
+	var series map[string]any
+	url := fmt.Sprintf("%s/api/v3/series/%d", c.sonarrURL, seriesID)
+	if err := c.doJSON(ctx, http.MethodGet, url, c.sonarrAPIKey, nil, &series); err != nil {
+		return err
+	}
+	if seasonNumber > 0 {
+		if seasons, ok := series["seasons"].([]any); ok {
+			for _, raw := range seasons {
+				if sm, ok := raw.(map[string]any); ok {
+					if sn, ok := sm["seasonNumber"].(float64); ok && int(sn) == seasonNumber {
+						sm["monitored"] = false
+					}
+				}
+			}
+		}
+	} else {
+		series["monitored"] = false
+	}
+	return c.doJSON(ctx, http.MethodPut, url, c.sonarrAPIKey, series, nil)
+}

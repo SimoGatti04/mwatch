@@ -84,6 +84,10 @@ func (s *Server) Router() http.Handler {
 		r.Post("/auth/login", s.handleLogin)
 		r.Post("/auth/logout", s.handleLogout)
 
+		// Internal cluster webhooks (Seerr / Radarr / Sonarr pre-download gatekeeper)
+		r.Post("/webhooks/seerr", s.handleSeerrWebhook)
+		r.Post("/webhooks/arr", s.handleArrWebhook)
+
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireAuth)
 			r.Get("/auth/me", s.handleMe)
