@@ -120,14 +120,15 @@ func (s *Server) handleStreamingScan(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleStreamingApply(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		MediaType string `json:"media_type"`
-		ArrID     int64  `json:"arr_id"`
+		MediaType    string `json:"media_type"`
+		ArrID        int64  `json:"arr_id"`
+		SeasonNumber int    `json:"season_number"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json body"})
 		return
 	}
-	if err := s.streaming.ApplyItem(r.Context(), body.MediaType, body.ArrID); err != nil {
+	if err := s.streaming.ApplyItem(r.Context(), body.MediaType, body.ArrID, body.SeasonNumber); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}
@@ -145,15 +146,16 @@ func (s *Server) handleStreamingApplyAll(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleStreamingExclude(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		MediaType string `json:"media_type"`
-		ArrID     int64  `json:"arr_id"`
-		Excluded  bool   `json:"excluded"`
+		MediaType    string `json:"media_type"`
+		ArrID        int64  `json:"arr_id"`
+		SeasonNumber int    `json:"season_number"`
+		Excluded     bool   `json:"excluded"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json body"})
 		return
 	}
-	if err := s.streaming.SetExcluded(r.Context(), body.MediaType, body.ArrID, body.Excluded); err != nil {
+	if err := s.streaming.SetExcluded(r.Context(), body.MediaType, body.ArrID, body.SeasonNumber, body.Excluded); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}

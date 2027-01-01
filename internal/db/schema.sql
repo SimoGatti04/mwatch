@@ -109,6 +109,7 @@ CREATE TABLE IF NOT EXISTS streaming_sync_settings (
 CREATE TABLE IF NOT EXISTS streaming_sync_items (
     media_type              TEXT NOT NULL CHECK (media_type IN ('movie', 'series')),
     arr_id                  INTEGER NOT NULL,
+    season_number           INTEGER NOT NULL DEFAULT 0,
     tmdb_id                 INTEGER NOT NULL,
     title                   TEXT NOT NULL,
     year                    INTEGER,
@@ -119,7 +120,7 @@ CREATE TABLE IF NOT EXISTS streaming_sync_items (
     matched_providers_json  TEXT NOT NULL DEFAULT '[]',
     pending_action          TEXT NOT NULL DEFAULT 'none' CHECK (pending_action IN ('none', 'delete_unmonitor', 'readd')),
     last_checked_at         TEXT NOT NULL,
-    PRIMARY KEY (media_type, arr_id)
+    PRIMARY KEY (media_type, arr_id, season_number)
 );
 
 CREATE TABLE IF NOT EXISTS streaming_sync_events (

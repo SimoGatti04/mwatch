@@ -32,6 +32,7 @@ type Settings struct {
 type SyncItem struct {
 	MediaType        string   `json:"media_type"`
 	ArrID            int64    `json:"arr_id"`
+	SeasonNumber     int      `json:"season_number"`
 	TMDBID           int64    `json:"tmdb_id"`
 	Title            string   `json:"title"`
 	Year             int      `json:"year"`
@@ -293,14 +294,26 @@ func (e *Engine) Scan(ctx context.Context) (ScanSummary, error) {
 		summary.Scanned++
 		var managedInt, excludedInt int
 		_ = e.store.DB.QueryRowContext(ctx, `
-			SELECT managed_by_sync, COALESCE(excluded, 0) FROM streaming_sync_items WHERE media_type = ? AND arr_id = ?
-		`, it.MediaType, it.ArrID).Scan(&managedInt, &excludedInt)
+			SELECT managed_by_sync, COALESCE(excluded, 0) FROM streaming_sync_items WHERE media_type = ? AND arr_id = ? AND season_number = ?
+		`, it.MediaType, it.ArrID, it.SeasonNumber).Scan(&managedInt, &excludedInt)
+		// Preserve series-level exclusion (season_number=0) for all seasons of that show.
+		if excludedInt == 0 && it.MediaType == "series" && it.SeasonNumber > 0 {
+			_ = e.store.DB.QueryRowContext(ctx, `
+				SELECT COALESCE(excluded, 0) FROM streaming_sync_items WHERE media_type = 'series' AND arr_id = ? AND season_number = 0
+			`, it.ArrID).Scan(&excludedInt)
+		}
 		managed := managedInt == 1
 		excluded := excludedInt == 1
 
 		var matched []string
 		if len(inter) > 0 && e.tmdb.Configured() {
-			avail, err := e.tmdb.FetchFlatrateProviders(ctx, it.MediaType, it.TMDBID, settings.Region)
+			var avail []string
+			var err error
+			if it.MediaType == "series" && it.SeasonNumber > 0 {
+				avail, err = e.tmdb.FetchSeasonFlatrateProviders(ctx, it.TMDBID, it.SeasonNumber, settings.Region)
+			} else {
+				avail, err = e.tmdb.FetchFlatrateProviders(ctx, it.MediaType, it.TMDBID, settings.Region)
+			}
 			if err != nil {
 				summary.Errors++
 				e.logEvent(ctx, "scan", it.MediaType, it.ArrID, it.TMDBID, it.Title, nil, settings.Mode, "error", err.Error())
@@ -322,6 +335,11 @@ func (e *Engine) Scan(ctx context.Context) (ScanSummary, error) {
 			}
 		}
 
+		displayTitle := it.Title
+		if it.MediaType == "series" && it.SeasonNumber > 0 {
+			displayTitle = fmt.Sprintf("%s · S%02d", it.Title, it.SeasonNumber)
+		}
+
 		matchedJSON, _ := json.Marshal(matched)
 		hasFileInt, monInt := 0, 0
 		if it.HasFile {
@@ -331,9 +349,9 @@ func (e *Engine) Scan(ctx context.Context) (ScanSummary, error) {
 			monInt = 1
 		}
 		_, _ = e.store.DB.ExecContext(ctx, `
-			INSERT INTO streaming_sync_items (media_type, arr_id, tmdb_id, title, year, has_file, monitored, managed_by_sync, excluded, matched_providers_json, pending_action, last_checked_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(media_type, arr_id) DO UPDATE SET
+			INSERT INTO streaming_sync_items (media_type, arr_id, season_number, tmdb_id, title, year, has_file, monitored, managed_by_sync, excluded, matched_providers_json, pending_action, last_checked_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(media_type, arr_id, season_number) DO UPDATE SET
 				tmdb_id = excluded.tmdb_id,
 				title = excluded.title,
 				year = excluded.year,
@@ -342,10 +360,10 @@ func (e *Engine) Scan(ctx context.Context) (ScanSummary, error) {
 				matched_providers_json = excluded.matched_providers_json,
 				pending_action = excluded.pending_action,
 				last_checked_at = excluded.last_checked_at
-		`, it.MediaType, it.ArrID, it.TMDBID, it.Title, it.Year, hasFileInt, monInt, managedInt, excludedInt, string(matchedJSON), pending, now)
+		`, it.MediaType, it.ArrID, it.SeasonNumber, it.TMDBID, displayTitle, it.Year, hasFileInt, monInt, managedInt, excludedInt, string(matchedJSON), pending, now)
 
 		if settings.Mode == "auto" && pending != "none" {
-			if err := e.ApplyItem(ctx, it.MediaType, it.ArrID); err != nil {
+			if err := e.ApplyItem(ctx, it.MediaType, it.ArrID, it.SeasonNumber); err != nil {
 				summary.Errors++
 			} else {
 				summary.Applied++
@@ -364,7 +382,7 @@ func (e *Engine) Scan(ctx context.Context) (ScanSummary, error) {
 	return summary, nil
 }
 
-func (e *Engine) ApplyItem(ctx context.Context, mediaType string, arrID int64) error {
+func (e *Engine) ApplyItem(ctx context.Context, mediaType string, arrID int64, seasonNumber int) error {
 	settings, err := e.EnsureSettings(ctx, "IT")
 	if err != nil {
 		return err
@@ -373,9 +391,9 @@ func (e *Engine) ApplyItem(ctx context.Context, mediaType string, arrID int64) e
 	var hasFileInt, monInt, managedInt, excludedInt int
 	var matchedRaw string
 	err = e.store.DB.QueryRowContext(ctx, `
-		SELECT media_type, arr_id, tmdb_id, title, COALESCE(year, 0), has_file, monitored, managed_by_sync, COALESCE(excluded, 0), matched_providers_json, pending_action, last_checked_at
-		FROM streaming_sync_items WHERE media_type = ? AND arr_id = ?
-	`, mediaType, arrID).Scan(&item.MediaType, &item.ArrID, &item.TMDBID, &item.Title, &item.Year, &hasFileInt, &monInt, &managedInt, &excludedInt, &matchedRaw, &item.PendingAction, &item.LastCheckedAt)
+		SELECT media_type, arr_id, season_number, tmdb_id, title, COALESCE(year, 0), has_file, monitored, managed_by_sync, COALESCE(excluded, 0), matched_providers_json, pending_action, last_checked_at
+		FROM streaming_sync_items WHERE media_type = ? AND arr_id = ? AND season_number = ?
+	`, mediaType, arrID, seasonNumber).Scan(&item.MediaType, &item.ArrID, &item.SeasonNumber, &item.TMDBID, &item.Title, &item.Year, &hasFileInt, &monInt, &managedInt, &excludedInt, &matchedRaw, &item.PendingAction, &item.LastCheckedAt)
 	if err != nil {
 		return err
 	}
@@ -394,7 +412,7 @@ func (e *Engine) ApplyItem(ctx context.Context, mediaType string, arrID int64) e
 		if mediaType == "movie" {
 			opErr = e.arr.DeleteMovieFilesAndUnmonitor(ctx, arrID)
 		} else {
-			opErr = e.arr.DeleteSeriesFilesAndUnmonitor(ctx, arrID)
+			opErr = e.arr.DeleteSeriesFilesAndUnmonitor(ctx, arrID, seasonNumber)
 		}
 		if opErr != nil {
 			e.logEvent(ctx, "delete_unmonitor", mediaType, arrID, item.TMDBID, item.Title, item.MatchedProviders, settings.Mode, "error", opErr.Error())
@@ -402,15 +420,15 @@ func (e *Engine) ApplyItem(ctx context.Context, mediaType string, arrID int64) e
 		}
 		_, _ = e.store.DB.ExecContext(ctx, `
 			UPDATE streaming_sync_items SET has_file=0, monitored=0, managed_by_sync=1, pending_action='none', last_checked_at=?
-			WHERE media_type=? AND arr_id=?
-		`, now, mediaType, arrID)
+			WHERE media_type=? AND arr_id=? AND season_number=?
+		`, now, mediaType, arrID, seasonNumber)
 		e.logEvent(ctx, "delete_unmonitor", mediaType, arrID, item.TMDBID, item.Title, item.MatchedProviders, settings.Mode, "ok", "File rimossi, mantenuto unmonitored")
 	case "readd":
 		var opErr error
 		if mediaType == "movie" {
 			opErr = e.arr.ReaddMovie(ctx, arrID)
 		} else {
-			opErr = e.arr.ReaddSeries(ctx, arrID)
+			opErr = e.arr.ReaddSeries(ctx, arrID, seasonNumber)
 		}
 		if opErr != nil {
 			e.logEvent(ctx, "readd", mediaType, arrID, item.TMDBID, item.Title, item.MatchedProviders, settings.Mode, "error", opErr.Error())
@@ -418,21 +436,21 @@ func (e *Engine) ApplyItem(ctx context.Context, mediaType string, arrID int64) e
 		}
 		_, _ = e.store.DB.ExecContext(ctx, `
 			UPDATE streaming_sync_items SET monitored=1, managed_by_sync=0, pending_action='none', last_checked_at=?
-			WHERE media_type=? AND arr_id=?
-		`, now, mediaType, arrID)
+			WHERE media_type=? AND arr_id=? AND season_number=?
+		`, now, mediaType, arrID, seasonNumber)
 		e.logEvent(ctx, "readd", mediaType, arrID, item.TMDBID, item.Title, item.MatchedProviders, settings.Mode, "ok", "Rimesso monitored e ricerca avviata")
 	}
 	return nil
 }
 
 func (e *Engine) ApplyAll(ctx context.Context) (int, int, error) {
-	items, err := e.ListItems(ctx, "pending_action != 'none'")
+	items, err := e.ListItems(ctx, "pending_action != 'none' AND COALESCE(excluded, 0) = 0")
 	if err != nil {
 		return 0, 0, err
 	}
 	applied, failed := 0, 0
 	for _, it := range items {
-		if err := e.ApplyItem(ctx, it.MediaType, it.ArrID); err != nil {
+		if err := e.ApplyItem(ctx, it.MediaType, it.ArrID, it.SeasonNumber); err != nil {
 			failed++
 		} else {
 			applied++
@@ -441,7 +459,7 @@ func (e *Engine) ApplyAll(ctx context.Context) (int, int, error) {
 	return applied, failed, nil
 }
 
-func (e *Engine) SetExcluded(ctx context.Context, mediaType string, arrID int64, excluded bool) error {
+func (e *Engine) SetExcluded(ctx context.Context, mediaType string, arrID int64, seasonNumber int, excluded bool) error {
 	settings, err := e.EnsureSettings(ctx, "IT")
 	if err != nil {
 		return err
@@ -449,8 +467,8 @@ func (e *Engine) SetExcluded(ctx context.Context, mediaType string, arrID int64,
 	var title string
 	var tmdbID int64
 	err = e.store.DB.QueryRowContext(ctx, `
-		SELECT title, tmdb_id FROM streaming_sync_items WHERE media_type = ? AND arr_id = ?
-	`, mediaType, arrID).Scan(&title, &tmdbID)
+		SELECT title, tmdb_id FROM streaming_sync_items WHERE media_type = ? AND arr_id = ? AND season_number = ?
+	`, mediaType, arrID, seasonNumber).Scan(&title, &tmdbID)
 	if err != nil {
 		return err
 	}
@@ -462,12 +480,12 @@ func (e *Engine) SetExcluded(ctx context.Context, mediaType string, arrID int64,
 		action = "exclude"
 		msg = "Titolo escluso dallo Streaming Sync"
 		_, err = e.store.DB.ExecContext(ctx, `
-			UPDATE streaming_sync_items SET excluded = 1, pending_action = 'none' WHERE media_type = ? AND arr_id = ?
-		`, mediaType, arrID)
+			UPDATE streaming_sync_items SET excluded = 1, pending_action = 'none' WHERE media_type = ? AND arr_id = ? AND season_number = ?
+		`, mediaType, arrID, seasonNumber)
 	} else {
 		_, err = e.store.DB.ExecContext(ctx, `
-			UPDATE streaming_sync_items SET excluded = ? WHERE media_type = ? AND arr_id = ?
-		`, excInt, mediaType, arrID)
+			UPDATE streaming_sync_items SET excluded = ? WHERE media_type = ? AND arr_id = ? AND season_number = ?
+		`, excInt, mediaType, arrID, seasonNumber)
 	}
 	if err != nil {
 		return err
@@ -478,7 +496,7 @@ func (e *Engine) SetExcluded(ctx context.Context, mediaType string, arrID int64,
 
 func (e *Engine) ListItems(ctx context.Context, where string) ([]SyncItem, error) {
 	q := `
-		SELECT media_type, arr_id, tmdb_id, title, COALESCE(year, 0), has_file, monitored, managed_by_sync, COALESCE(excluded, 0), matched_providers_json, pending_action, last_checked_at
+		SELECT media_type, arr_id, season_number, tmdb_id, title, COALESCE(year, 0), has_file, monitored, managed_by_sync, COALESCE(excluded, 0), matched_providers_json, pending_action, last_checked_at
 		FROM streaming_sync_items`
 	if where != "" {
 		q += " WHERE " + where
@@ -494,7 +512,7 @@ func (e *Engine) ListItems(ctx context.Context, where string) ([]SyncItem, error
 		var it SyncItem
 		var hf, mon, mbs, exc int
 		var raw string
-		if err := rows.Scan(&it.MediaType, &it.ArrID, &it.TMDBID, &it.Title, &it.Year, &hf, &mon, &mbs, &exc, &raw, &it.PendingAction, &it.LastCheckedAt); err != nil {
+		if err := rows.Scan(&it.MediaType, &it.ArrID, &it.SeasonNumber, &it.TMDBID, &it.Title, &it.Year, &hf, &mon, &mbs, &exc, &raw, &it.PendingAction, &it.LastCheckedAt); err != nil {
 			return nil, err
 		}
 		it.HasFile = hf == 1

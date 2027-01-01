@@ -1,5 +1,5 @@
-const CACHE_NAME = "mwatch-shell-v8";
-const SHELL = ["/", "/index.html", "/styles.css?v=7", "/app.js?v=7", "/manifest.webmanifest", "/icon.svg"];
+const CACHE_NAME = "mwatch-shell-v9";
+const SHELL = ["/", "/index.html", "/styles.css?v=8", "/app.js?v=8", "/manifest.webmanifest", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL)));

@@ -144,3 +144,72 @@ func (c *Client) FetchFlatrateProviders(ctx context.Context, mediaType string, t
 	c.mu.Unlock()
 	return slugs, nil
 }
+
+// FetchSeasonFlatrateProviders fetches regional flatrate providers for a specific TV season,
+// falling back to show-level providers if the season endpoint returns 404 or no data.
+func (c *Client) FetchSeasonFlatrateProviders(ctx context.Context, tmdbID int64, seasonNumber int, region string) ([]string, error) {
+	if !c.Configured() || tmdbID <= 0 {
+		return nil, nil
+	}
+	if seasonNumber <= 0 {
+		return c.FetchFlatrateProviders(ctx, "tv", tmdbID, region)
+	}
+	if region == "" {
+		region = "IT"
+	}
+	region = strings.ToUpper(region)
+	cacheKey := fmt.Sprintf("tv:%d:s%d:%s", tmdbID, seasonNumber, region)
+	c.mu.RLock()
+	if e, ok := c.cache[cacheKey]; ok && time.Now().Before(e.expiresAt) {
+		c.mu.RUnlock()
+		return e.slugs, nil
+	}
+	c.mu.RUnlock()
+
+	u := fmt.Sprintf("%s/tv/%d/season/%d/watch/providers?api_key=%s", c.baseURL, tmdbID, seasonNumber, url.QueryEscape(c.apiKey))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return c.FetchFlatrateProviders(ctx, "tv", tmdbID, region)
+	}
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("tmdb season watch providers HTTP %d", resp.StatusCode)
+	}
+	var payload struct {
+		Results map[string]struct {
+			Flatrate []struct {
+				ProviderID int `json:"provider_id"`
+			} `json:"flatrate"`
+		} `json:"results"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return nil, err
+	}
+	r, ok := payload.Results[region]
+	if !ok || len(r.Flatrate) == 0 {
+		return c.FetchFlatrateProviders(ctx, "tv", tmdbID, region)
+	}
+	seen := make(map[string]bool)
+	for _, fp := range r.Flatrate {
+		if slug, ok := idToSlug[fp.ProviderID]; ok {
+			seen[slug] = true
+		}
+	}
+	slugs := make([]string, 0, len(seen))
+	for s := range seen {
+		slugs = append(slugs, s)
+	}
+	sort.Strings(slugs)
+
+	c.mu.Lock()
+	c.cache[cacheKey] = cacheEntry{slugs: slugs, expiresAt: time.Now().Add(12 * time.Hour)}
+	c.mu.Unlock()
+	return slugs, nil
+}

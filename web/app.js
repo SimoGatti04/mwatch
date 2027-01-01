@@ -654,8 +654,8 @@
             <td>${it.pending_action === "delete_unmonitor" ? `<span class="badge badge-warn">delete-unmonitor</span>` : `<span class="badge badge-ok">re-add</span>`}</td>
             <td><div class="row-wrap">${(it.matched_providers || []).map((p) => `<span class="badge badge-info">${esc(providerName(p))}</span>`).join("") || `<span class="tiny">nessuna</span>`}</div></td>
             <td style="text-align:right;white-space:nowrap">
-              <button class="btn btn-ghost btn-sm" data-exclude-type="${esc(it.media_type)}" data-exclude-id="${it.arr_id}" data-exclude-val="1">Escludi</button>
-              <button class="btn ${it.pending_action === "delete_unmonitor" ? "btn-danger" : "btn-like"} btn-sm" data-apply-type="${esc(it.media_type)}" data-apply-id="${it.arr_id}">Applica</button>
+              <button class="btn btn-ghost btn-sm" data-exclude-type="${esc(it.media_type)}" data-exclude-id="${it.arr_id}" data-exclude-season="${it.season_number || 0}" data-exclude-val="1">Escludi</button>
+              <button class="btn ${it.pending_action === "delete_unmonitor" ? "btn-danger" : "btn-like"} btn-sm" data-apply-type="${esc(it.media_type)}" data-apply-id="${it.arr_id}" data-apply-season="${it.season_number || 0}">Applica</button>
             </td>
           </tr>`
           )
@@ -671,7 +671,7 @@
             <td><span class="badge badge-muted mono">${esc(it.media_type)}</span></td>
             <td><div class="row-wrap">${(it.matched_providers || []).map((p) => `<span class="badge badge-info">${esc(providerName(p))}</span>`).join("") || `<span class="tiny">—</span>`}</div></td>
             <td style="text-align:right">
-              <button class="btn btn-ghost btn-sm" data-exclude-type="${esc(it.media_type)}" data-exclude-id="${it.arr_id}" data-exclude-val="0">Rimuovi</button>
+              <button class="btn btn-ghost btn-sm" data-exclude-type="${esc(it.media_type)}" data-exclude-id="${it.arr_id}" data-exclude-season="${it.season_number || 0}" data-exclude-val="0">Rimuovi</button>
             </td>
           </tr>`
           )
@@ -1048,7 +1048,11 @@
         try {
           state.streaming = await api("/api/streaming/apply", {
             method: "POST",
-            body: JSON.stringify({ media_type: btn.dataset.applyType, arr_id: Number(btn.dataset.applyId) }),
+            body: JSON.stringify({
+              media_type: btn.dataset.applyType,
+              arr_id: Number(btn.dataset.applyId),
+              season_number: Number(btn.dataset.applySeason || 0),
+            }),
           });
           toast("Azione applicata");
           render();
@@ -1062,7 +1066,12 @@
         try {
           state.streaming = await api("/api/streaming/exclude", {
             method: "POST",
-            body: JSON.stringify({ media_type: btn.dataset.excludeType, arr_id: Number(btn.dataset.excludeId), excluded: val }),
+            body: JSON.stringify({
+              media_type: btn.dataset.excludeType,
+              arr_id: Number(btn.dataset.excludeId),
+              season_number: Number(btn.dataset.excludeSeason || 0),
+              excluded: val,
+            }),
           });
           toast(val ? "Titolo escluso dallo sync" : "Esclusione rimossa");
           render();
