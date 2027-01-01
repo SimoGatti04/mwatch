@@ -686,7 +686,9 @@
             <td><strong>${esc(it.title)}</strong> ${it.year ? `<span class="tiny mono">(${esc(it.year)})</span>` : ""}</td>
             <td><span class="badge badge-muted mono">${esc(it.media_type)}</span></td>
             <td><div class="row-wrap">${(it.matched_providers || []).map((p) => `<span class="badge badge-info">${esc(providerName(p))}</span>`).join("") || `<span class="tiny">uscito da tutte</span>`}</div></td>
-            <td><span class="badge badge-muted">Unmonitored</span></td>
+            <td style="text-align:right;white-space:nowrap">
+              <button class="btn btn-ghost btn-sm" data-release-type="${esc(it.media_type)}" data-release-id="${it.arr_id}" data-release-season="${it.season_number || 0}">Togli da sync</button>
+            </td>
           </tr>`
           )
           .join("")
@@ -1074,6 +1076,24 @@
             }),
           });
           toast(val ? "Titolo escluso dallo sync" : "Esclusione rimossa");
+          render();
+        } catch (err) { toast(err.message); btn.disabled = false; }
+      };
+    });
+    document.querySelectorAll("[data-release-id]").forEach((btn) => {
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try {
+          state.streaming = await api("/api/streaming/release", {
+            method: "POST",
+            body: JSON.stringify({
+              media_type: btn.dataset.releaseType,
+              arr_id: Number(btn.dataset.releaseId),
+              season_number: Number(btn.dataset.releaseSeason || 0),
+              exclude: false,
+            }),
+          });
+          toast("Rimosso dal monitoraggio mwatch");
           render();
         } catch (err) { toast(err.message); btn.disabled = false; }
       };

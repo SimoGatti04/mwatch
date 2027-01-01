@@ -382,6 +382,96 @@ func (e *Engine) Scan(ctx context.Context) (ScanSummary, error) {
 	return summary, nil
 }
 
+// ReleaseFromSync removes an item from mwatch's managed tracking (managed_by_sync=0)
+// without changing its state in Radarr/Sonarr. Optionally marks it excluded so future scans skip it.
+func (e *Engine) ReleaseFromSync(ctx context.Context, mediaType string, arrID int64, seasonNumber int, alsoExclude bool) error {
+	settings, err := e.EnsureSettings(ctx, "IT")
+	if err != nil {
+		return err
+	}
+	var title string
+	var tmdbID int64
+	err = e.store.DB.QueryRowContext(ctx, `
+		SELECT title, tmdb_id FROM streaming_sync_items WHERE media_type = ? AND arr_id = ? AND season_number = ?
+	`, mediaType, arrID, seasonNumber).Scan(&title, &tmdbID)
+	if err != nil {
+		return err
+	}
+	exc := 0
+	msg := "Rimosso dal monitoraggio mwatch (stato *arr invariato)"
+	if alsoExclude {
+		exc = 1
+		msg = "Rimosso da mwatch ed escluso dalle prossime scansioni"
+	}
+	_, err = e.store.DB.ExecContext(ctx, `
+		UPDATE streaming_sync_items
+		SET managed_by_sync = 0, excluded = CASE WHEN ? = 1 THEN 1 ELSE excluded END, pending_action = 'none'
+		WHERE media_type = ? AND arr_id = ? AND season_number = ?
+	`, exc, mediaType, arrID, seasonNumber)
+	if err != nil {
+		return err
+	}
+	e.logEvent(ctx, "release", mediaType, arrID, tmdbID, title, nil, settings.Mode, "ok", msg)
+	return nil
+}
+
+// ApplyItemAsync runs delete_unmonitor for TV seasons in a background goroutine so large
+// seasons on NFS never trigger HTTP 502 timeouts. It unmonitors the season immediately first.
+func (e *Engine) ApplyItemAsync(ctx context.Context, mediaType string, arrID int64, seasonNumber int) (bool, error) {
+	if mediaType != "series" {
+		return false, e.ApplyItem(ctx, mediaType, arrID, seasonNumber)
+	}
+	settings, err := e.EnsureSettings(ctx, "IT")
+	if err != nil {
+		return false, err
+	}
+	var title string
+	var tmdbID int64
+	var excludedInt int
+	var matchedRaw string
+	err = e.store.DB.QueryRowContext(ctx, `
+		SELECT title, tmdb_id, COALESCE(excluded, 0), matched_providers_json
+		FROM streaming_sync_items WHERE media_type = ? AND arr_id = ? AND season_number = ? AND pending_action = 'delete_unmonitor'
+	`, mediaType, arrID, seasonNumber).Scan(&title, &tmdbID, &excludedInt, &matchedRaw)
+	if err != nil {
+		// Fall back to synchronous handler (e.g. readd or no pending action).
+		return false, e.ApplyItem(ctx, mediaType, arrID, seasonNumber)
+	}
+	if excludedInt == 1 {
+		return false, nil
+	}
+	var matched []string
+	_ = json.Unmarshal([]byte(matchedRaw), &matched)
+
+	// Immediately unmonitor in Sonarr so nothing re-downloads while bulk deletion runs.
+	if err := e.arr.UnmonitorSeries(ctx, arrID, seasonNumber); err != nil {
+		e.logEvent(ctx, "delete_unmonitor", mediaType, arrID, tmdbID, title, matched, settings.Mode, "error", err.Error())
+		return false, err
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, _ = e.store.DB.ExecContext(ctx, `
+		UPDATE streaming_sync_items SET monitored=0, managed_by_sync=1, pending_action='none', last_checked_at=?
+		WHERE media_type=? AND arr_id=? AND season_number=?
+	`, now, mediaType, arrID, seasonNumber)
+	e.logEvent(ctx, "delete_unmonitor", mediaType, arrID, tmdbID, title, matched, settings.Mode, "ok", "Rimozione episodi avviata in background")
+
+	go func() {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		if err := e.arr.DeleteSeriesFilesAndUnmonitor(bgCtx, arrID, seasonNumber); err != nil {
+			e.logEvent(bgCtx, "delete_unmonitor", mediaType, arrID, tmdbID, title, matched, settings.Mode, "error", "Background delete error: "+err.Error())
+			return
+		}
+		done := time.Now().UTC().Format(time.RFC3339)
+		_, _ = e.store.DB.ExecContext(bgCtx, `
+			UPDATE streaming_sync_items SET has_file=0, monitored=0, managed_by_sync=1, pending_action='none', last_checked_at=?
+			WHERE media_type=? AND arr_id=? AND season_number=?
+		`, done, mediaType, arrID, seasonNumber)
+		e.logEvent(bgCtx, "delete_unmonitor", mediaType, arrID, tmdbID, title, matched, settings.Mode, "ok", "File episodi rimossi, mantenuto unmonitored")
+	}()
+	return true, nil
+}
+
 func (e *Engine) ApplyItem(ctx context.Context, mediaType string, arrID int64, seasonNumber int) error {
 	settings, err := e.EnsureSettings(ctx, "IT")
 	if err != nil {

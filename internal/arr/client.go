@@ -36,7 +36,7 @@ func NewClient(radarrURL, radarrAPIKey, sonarrURL, sonarrAPIKey string) *Client 
 		radarrAPIKey: strings.TrimSpace(radarrAPIKey),
 		sonarrURL:    strings.TrimRight(sonarrURL, "/"),
 		sonarrAPIKey: strings.TrimSpace(sonarrAPIKey),
-		httpClient:   &http.Client{Timeout: 90 * time.Second},
+		httpClient:   &http.Client{Timeout: 5 * time.Minute},
 	}
 }
 

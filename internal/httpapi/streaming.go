@@ -128,7 +128,25 @@ func (s *Server) handleStreamingApply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json body"})
 		return
 	}
-	if err := s.streaming.ApplyItem(r.Context(), body.MediaType, body.ArrID, body.SeasonNumber); err != nil {
+	if _, err := s.streaming.ApplyItemAsync(r.Context(), body.MediaType, body.ArrID, body.SeasonNumber); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	s.handleStreamingStatus(w, r)
+}
+
+func (s *Server) handleStreamingRelease(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		MediaType    string `json:"media_type"`
+		ArrID        int64  `json:"arr_id"`
+		SeasonNumber int    `json:"season_number"`
+		Exclude      bool   `json:"exclude"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json body"})
+		return
+	}
+	if err := s.streaming.ReleaseFromSync(r.Context(), body.MediaType, body.ArrID, body.SeasonNumber, body.Exclude); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}
